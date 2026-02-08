@@ -162,4 +162,4 @@ class OutageEvent(Base):
         default="moderate",
     )
     source_url = Column(String(1024), nullable=True)
-    metadata = Column(JSONB, nullable=True)
+    extra_data = Column(JSONB, nullable=True)

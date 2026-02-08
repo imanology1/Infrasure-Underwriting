@@ -2,6 +2,8 @@ import axios from 'axios'
 import type {
   AssessmentDetail,
   AssessmentSummary,
+  CopilotResponse,
+  InsightsResponse,
   PortfolioSummary,
   User,
 } from '../types'
@@ -90,6 +92,44 @@ export async function getPortfolioAssessments(params?: {
     '/portfolio/assessments',
     { params },
   )
+  return data
+}
+
+// Copilot
+export async function queryCopilot(
+  query: string,
+  assessmentId?: string,
+): Promise<CopilotResponse> {
+  const { data } = await api.post<CopilotResponse>('/copilot/query', {
+    query,
+    assessment_id: assessmentId || null,
+  })
+  return data
+}
+
+export async function getInsights(
+  assessmentId: string,
+): Promise<InsightsResponse> {
+  const { data } = await api.get<InsightsResponse>(
+    `/copilot/insights/${assessmentId}`,
+  )
+  return data
+}
+
+// Risk
+export async function simulateOutage(
+  providerName: string,
+  durationHours: number = 4,
+) {
+  const { data } = await api.post('/risk/simulate', {
+    provider_name: providerName,
+    duration_hours: durationHours,
+  })
+  return data
+}
+
+export async function getPortfolioRiskSummary() {
+  const { data } = await api.get('/risk/summary')
   return data
 }
 

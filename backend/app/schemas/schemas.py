@@ -3,7 +3,10 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, EmailStr, Field
+import re
+from enum import Enum as PyEnum
+
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 
 # ---------------------------------------------------------------------------
@@ -26,11 +29,17 @@ class LoginRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+class UserRole(str, PyEnum):
+    admin = "admin"
+    underwriter = "underwriter"
+    portfolio_manager = "portfolio_manager"
+
+
 class UserCreate(BaseModel):
     email: EmailStr
-    password: str = Field(min_length=8)
-    full_name: str
-    role: str = "underwriter"
+    password: str = Field(min_length=8, max_length=128)
+    full_name: str = Field(min_length=1, max_length=255)
+    role: UserRole = UserRole.underwriter
 
 
 class UserResponse(BaseModel):
@@ -71,14 +80,39 @@ class OrganizationResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+_DOMAIN_RE = re.compile(
+    r"^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+"
+    r"[a-zA-Z]{2,}$"
+)
+
+ALLOWED_SORT_COLUMNS = {
+    "created_at", "resilience_score", "domain", "company_name", "industry",
+}
+
+
 class AssessmentRequest(BaseModel):
     """Body for requesting a new on-demand risk assessment."""
 
     domain: str = Field(
         ..., description="Primary domain of the company to assess (e.g. example.com)"
     )
-    company_name: str | None = None
+    company_name: str | None = Field(None, max_length=255)
     industry: str | None = None
+
+    @field_validator("domain")
+    @classmethod
+    def validate_domain(cls, v: str) -> str:
+        v = v.lower().strip()
+        # Strip protocol if provided
+        if "://" in v:
+            v = v.split("://", 1)[1]
+        # Strip trailing path
+        v = v.split("/")[0]
+        if not _DOMAIN_RE.match(v):
+            raise ValueError(
+                "Invalid domain format. Provide a bare domain like 'example.com'."
+            )
+        return v
 
 
 class InfrastructureDependency(BaseModel):

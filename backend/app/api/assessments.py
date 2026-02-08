@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.models.models import Assessment, User
-from app.schemas.schemas import AssessmentDetail, AssessmentRequest, AssessmentSummary
+from app.schemas.schemas import ALLOWED_SORT_COLUMNS, AssessmentDetail, AssessmentRequest, AssessmentSummary
 from app.services.assessment_runner import run_assessment
 
 router = APIRouter(prefix="/assessments", tags=["Assessments"])
@@ -83,7 +83,11 @@ def list_assessments(
     if max_score is not None:
         query = query.filter(Assessment.resilience_score <= max_score)
 
+    if sort_by not in ALLOWED_SORT_COLUMNS:
+        sort_by = "created_at"
     order_col = getattr(Assessment, sort_by, Assessment.created_at)
+    if sort_order not in ("asc", "desc"):
+        sort_order = "desc"
     if sort_order == "asc":
         query = query.order_by(order_col.asc())
     else:

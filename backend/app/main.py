@@ -3,7 +3,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import assessments, auth, portfolio
+from app.api import assessments, auth, copilot, portfolio, risk
 from app.core.config import settings
 
 app = FastAPI(
@@ -31,6 +31,8 @@ app.add_middleware(
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(assessments.router, prefix="/api/v1")
 app.include_router(portfolio.router, prefix="/api/v1")
+app.include_router(risk.router, prefix="/api/v1")
+app.include_router(copilot.router, prefix="/api/v1")
 
 
 @app.get("/", tags=["Health"])

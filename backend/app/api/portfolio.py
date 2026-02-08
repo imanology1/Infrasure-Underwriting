@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.models.models import Assessment, User
-from app.schemas.schemas import AssessmentSummary, PortfolioSummary
+from app.schemas.schemas import ALLOWED_SORT_COLUMNS, AssessmentSummary, PortfolioSummary
 
 router = APIRouter(prefix="/portfolio", tags=["Portfolio Monitoring"])
 
@@ -84,7 +84,11 @@ def portfolio_assessments(
     if max_score is not None:
         query = query.filter(Assessment.resilience_score <= max_score)
 
+    if sort_by not in ALLOWED_SORT_COLUMNS:
+        sort_by = "resilience_score"
     order_col = getattr(Assessment, sort_by, Assessment.resilience_score)
+    if sort_order not in ("asc", "desc"):
+        sort_order = "asc"
     if sort_order == "asc":
         query = query.order_by(order_col.asc())
     else:

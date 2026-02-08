@@ -1,14 +1,19 @@
-"""Internet Resilience Scoring Engine.
+"""Internet Resilience Scoring Engine — v2.
 
-Implements the weighted, multi-factor scoring algorithm described in the
-Risk Scoring Methodology (Section 3 of the product requirements).
+Implements the weighted, multi-factor scoring algorithm. V2 adds four new
+factors from the expanded scanner suite and makes weights configurable.
 
-Factors and initial weights:
-  - Dependency Diversity   30%
-  - SPOF Risk              25%
-  - Geographic Distribution 20%
-  - Historical Outage Impact 15%
-  - Routing Health          10%
+Factors and default weights (must sum to 1.0):
+  - Dependency Diversity      15%
+  - SPOF Risk                 15%
+  - Geographic Distribution   10%
+  - Historical Outage Impact  10%
+  - Routing Health             5%
+  - SSL/TLS Security          15%   (NEW)
+  - Security Headers          10%   (NEW)
+  - Email Security            10%   (NEW)
+  - Supply Chain Risk          5%   (NEW)
+  - Domain Intelligence        5%   (NEW)
 
 Each factor yields a sub-score from 0-100.  The final Resilience Score is
 the weighted average, with explicit SPOF penalties applied on top.
@@ -16,16 +21,30 @@ the weighted average, with explicit SPOF penalties applied on top.
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
 from app.data.outage_catalog import get_outages_for_providers
 
 # ---------------------------------------------------------------------------
-# Weights (must sum to 1.0)
+# Default weights (must sum to 1.0).  Can be overridden per-organization.
 # ---------------------------------------------------------------------------
 
-WEIGHTS = {
+DEFAULT_WEIGHTS: dict[str, float] = {
+    "dependency_diversity": 0.15,
+    "spof_risk": 0.15,
+    "geographic_distribution": 0.10,
+    "historical_outage": 0.10,
+    "routing_health": 0.05,
+    "ssl_tls": 0.15,
+    "security_headers": 0.10,
+    "email_security": 0.10,
+    "supply_chain": 0.05,
+    "domain_intel": 0.05,
+}
+
+# Legacy weights for backward compatibility with tests that don't supply
+# the new scanner results.
+LEGACY_WEIGHTS: dict[str, float] = {
     "dependency_diversity": 0.30,
     "spof_risk": 0.25,
     "geographic_distribution": 0.20,
@@ -34,7 +53,7 @@ WEIGHTS = {
 }
 
 # Ideal counts used for normalization
-IDEAL_UNIQUE_PROVIDERS = 4   # CDN/cloud/DNS combined
+IDEAL_UNIQUE_PROVIDERS = 4
 IDEAL_UNIQUE_REGIONS = 3
 IDEAL_DNS_PROVIDERS = 2
 
@@ -44,7 +63,7 @@ def _clamp(value: float, lo: float = 0.0, hi: float = 100.0) -> float:
 
 
 # ---------------------------------------------------------------------------
-# Sub-score calculators
+# Original sub-score calculators (infrastructure scan)
 # ---------------------------------------------------------------------------
 
 
@@ -68,13 +87,8 @@ def score_dependency_diversity(infrastructure: dict) -> tuple[float, list[dict]]
     dns_count = len(provider_types["dns"])
     cdn_count = len(provider_types["cdn"])
 
-    # Base score: ratio of unique providers vs ideal
     base = min(total_unique / IDEAL_UNIQUE_PROVIDERS, 1.0) * 70
-
-    # Bonus for multiple DNS providers
     dns_bonus = min(dns_count / IDEAL_DNS_PROVIDERS, 1.0) * 15
-
-    # Bonus for multiple CDN/cloud providers
     multi_bonus = min(cdn_count, 2) / 2 * 15
 
     score = _clamp(base + dns_bonus + multi_bonus)
@@ -99,10 +113,7 @@ def score_dependency_diversity(infrastructure: dict) -> tuple[float, list[dict]]
 
 
 def score_spof_risk(infrastructure: dict) -> tuple[float, list[dict]]:
-    """Score 0-100 based on single-point-of-failure analysis.
-
-    Starts at 100 and penalizes for each SPOF detected.
-    """
+    """Score 0-100 based on single-point-of-failure analysis."""
     deps = infrastructure.get("dependencies", [])
     findings: list[dict] = []
     score = 100.0
@@ -112,7 +123,6 @@ def score_spof_risk(infrastructure: dict) -> tuple[float, list[dict]]:
         ptype = dep.get("provider_type", "unknown")
         types.setdefault(ptype, []).append(dep["provider_name"])
 
-    # Single DNS provider → big penalty
     if len(types.get("dns", [])) <= 1:
         score -= 30
         provider = types.get("dns", ["Unknown"])[0]
@@ -123,7 +133,6 @@ def score_spof_risk(infrastructure: dict) -> tuple[float, list[dict]]:
             "affected_provider": provider,
         })
 
-    # Single CDN / cloud → moderate penalty
     cdn_cloud = set(types.get("cdn", []) + types.get("cloud", []))
     if len(cdn_cloud) == 1:
         provider = list(cdn_cloud)[0]
@@ -143,7 +152,6 @@ def score_spof_risk(infrastructure: dict) -> tuple[float, list[dict]]:
             "affected_provider": None,
         })
 
-    # Check geographic concentration
     geos = infrastructure.get("ip_geolocations", [])
     regions = {g.get("region") for g in geos if g.get("region") != "unknown"}
     if len(regions) <= 1 and len(geos) > 0:
@@ -174,7 +182,6 @@ def score_geographic_distribution(infrastructure: dict) -> tuple[float, list[dic
     regions = {g.get("region") for g in geos if g.get("region") != "unknown"}
     known_regions = len(regions)
 
-    # Score based on number of distinct regions
     if known_regions >= 3:
         score = 100.0
     elif known_regions == 2:
@@ -194,16 +201,13 @@ def score_geographic_distribution(infrastructure: dict) -> tuple[float, list[dic
             "affected_provider": None,
         })
     else:
-        score = 50.0  # unknown regions — neutral
+        score = 50.0
 
     return round(score, 1), findings
 
 
 def score_historical_outage(infrastructure: dict) -> tuple[float, list[dict]]:
-    """Score 0-100 based on historical outage exposure.
-
-    Cross-references detected providers with the outage catalog.
-    """
+    """Score 0-100 based on historical outage exposure."""
     findings: list[dict] = []
     deps = infrastructure.get("dependencies", [])
     provider_names = [d["provider_name"] for d in deps]
@@ -218,7 +222,6 @@ def score_historical_outage(infrastructure: dict) -> tuple[float, list[dict]]:
             "affected_provider": None,
         }]
 
-    # Penalty per outage — weighted by severity
     severity_penalty = {"minor": 3, "moderate": 7, "major": 15, "catastrophic": 25}
     total_penalty = sum(
         severity_penalty.get(o.get("severity", "moderate"), 7) for o in outages
@@ -226,7 +229,6 @@ def score_historical_outage(infrastructure: dict) -> tuple[float, list[dict]]:
 
     score = _clamp(100 - total_penalty)
 
-    # Cap findings at 5 most severe
     sorted_outages = sorted(
         outages,
         key=lambda o: list(severity_penalty.keys()).index(o.get("severity", "moderate")),
@@ -244,21 +246,15 @@ def score_historical_outage(infrastructure: dict) -> tuple[float, list[dict]]:
 
 
 def score_routing_health(infrastructure: dict) -> tuple[float, list[dict]]:
-    """Score 0-100 based on routing / BGP health indicators.
-
-    For MVP this uses heuristics.  Full implementation would query RPKI
-    validators and BGP monitoring feeds.
-    """
+    """Score 0-100 based on routing / BGP health indicators."""
     findings: list[dict] = []
     dns = infrastructure.get("dns_records", {})
 
-    # Heuristic: presence of CAA and/or DMARC TXT records as a proxy for
-    # routing/security maturity.
     txt_records = dns.get("txt", [])
     has_spf = any("v=spf1" in t for t in txt_records)
     has_dmarc = any("v=dmarc" in t.lower() for t in txt_records)
 
-    score = 60.0  # baseline
+    score = 60.0
     if has_spf:
         score += 15
     else:
@@ -278,8 +274,21 @@ def score_routing_health(infrastructure: dict) -> tuple[float, list[dict]]:
             "affected_provider": None,
         })
 
-    # Bonus for DNSSEC (check if RRSIG records exist — simplified)
-    score += 10  # assume DNSSEC check placeholder
+    # DNSSEC: use domain_intel results if available, otherwise neutral
+    domain_intel = infrastructure.get("domain_intel", {})
+    if domain_intel.get("dnssec_enabled"):
+        score += 10
+    elif domain_intel:
+        # domain_intel was run but DNSSEC is off
+        findings.append({
+            "category": "Routing Health",
+            "description": "DNSSEC is not enabled — DNS responses can be spoofed.",
+            "severity": "medium",
+            "affected_provider": None,
+        })
+    else:
+        # No domain_intel data — give partial credit (unknown)
+        score += 5
 
     return _clamp(round(score, 1)), findings
 
@@ -289,8 +298,20 @@ def score_routing_health(infrastructure: dict) -> tuple[float, list[dict]]:
 # ---------------------------------------------------------------------------
 
 
-def calculate_resilience_score(infrastructure: dict) -> dict[str, Any]:
+def calculate_resilience_score(
+    infrastructure: dict,
+    extended_scans: dict[str, dict] | None = None,
+    custom_weights: dict[str, float] | None = None,
+) -> dict[str, Any]:
     """Run the full scoring pipeline and return scores + findings.
+
+    Args:
+        infrastructure: Core DNS/CDN/cloud scan results.
+        extended_scans: Optional dict with keys matching scanner names
+                        (ssl_tls, security_headers, email_security,
+                        supply_chain, domain_intel). Each value should
+                        have a "score" key (0-100) and "findings" list.
+        custom_weights: Optional weight overrides per organization.
 
     Returns a dict with:
       - resilience_score: float (0-100)
@@ -298,39 +319,67 @@ def calculate_resilience_score(infrastructure: dict) -> dict[str, Any]:
       - spof_findings: list of SPOF-specific findings
       - all_findings: combined list of all findings
     """
+    extended_scans = extended_scans or {}
+
+    # Inject domain_intel into infrastructure for routing_health to use
+    if "domain_intel" in extended_scans:
+        infrastructure = {**infrastructure, "domain_intel": extended_scans["domain_intel"]}
+
+    # Calculate core sub-scores
     dd_score, dd_findings = score_dependency_diversity(infrastructure)
     spof_score, spof_findings = score_spof_risk(infrastructure)
     geo_score, geo_findings = score_geographic_distribution(infrastructure)
     hist_score, hist_findings = score_historical_outage(infrastructure)
     rh_score, rh_findings = score_routing_health(infrastructure)
 
-    # Weighted composite
-    composite = (
-        WEIGHTS["dependency_diversity"] * dd_score
-        + WEIGHTS["spof_risk"] * spof_score
-        + WEIGHTS["geographic_distribution"] * geo_score
-        + WEIGHTS["historical_outage"] * hist_score
-        + WEIGHTS["routing_health"] * rh_score
-    )
+    sub_scores: dict[str, float] = {
+        "dependency_diversity": dd_score,
+        "spof_risk": spof_score,
+        "geographic_distribution": geo_score,
+        "historical_outage": hist_score,
+        "routing_health": rh_score,
+    }
+
+    all_findings = dd_findings + spof_findings + geo_findings + hist_findings + rh_findings
+
+    # Add extended scanner scores
+    for scanner_key in ("ssl_tls", "security_headers", "email_security", "supply_chain", "domain_intel"):
+        scan_result = extended_scans.get(scanner_key)
+        if scan_result:
+            sub_scores[scanner_key] = scan_result.get("score", 50.0)
+            all_findings.extend(scan_result.get("findings", []))
+
+    # Determine which weights to use
+    has_extended = any(k in extended_scans for k in DEFAULT_WEIGHTS if k not in LEGACY_WEIGHTS)
+    if custom_weights:
+        weights = custom_weights
+    elif has_extended:
+        weights = DEFAULT_WEIGHTS
+    else:
+        weights = LEGACY_WEIGHTS
+
+    # Weighted composite — only include factors that have scores
+    composite = 0.0
+    total_weight = 0.0
+    for factor, weight in weights.items():
+        if factor in sub_scores:
+            composite += weight * sub_scores[factor]
+            total_weight += weight
+
+    # Normalize if not all factors are present
+    if total_weight > 0 and total_weight < 1.0:
+        composite = composite / total_weight
 
     # Apply extra penalty if any critical SPOF is found
     critical_spofs = [f for f in spof_findings if f["severity"] == "critical"]
     if critical_spofs:
-        composite *= 0.85  # 15% penalty multiplier
+        composite *= 0.85
 
     resilience_score = _clamp(round(composite, 1))
 
-    all_findings = dd_findings + spof_findings + geo_findings + hist_findings + rh_findings
-
     return {
         "resilience_score": resilience_score,
-        "sub_scores": {
-            "dependency_diversity": dd_score,
-            "spof_risk": spof_score,
-            "geographic_distribution": geo_score,
-            "historical_outage": hist_score,
-            "routing_health": rh_score,
-        },
+        "sub_scores": sub_scores,
         "spof_findings": spof_findings,
         "all_findings": all_findings,
     }

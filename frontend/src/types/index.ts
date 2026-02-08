@@ -32,6 +32,12 @@ export interface AssessmentDetail extends AssessmentSummary {
       ns_records: string[]
       mx_records: string[]
     }
+    extended_scores?: Record<string, { score: number }>
+    ssl_tls?: SSLData
+    security_headers?: SecurityHeadersData
+    email_security?: EmailSecurityData
+    supply_chain?: SupplyChainData
+    domain_intel?: DomainIntelData
   } | null
   spof_findings: Finding[] | null
   outage_history: Finding[] | null
@@ -60,6 +66,50 @@ export interface Finding {
   affected_provider: string | null
 }
 
+export interface SSLData {
+  has_ssl: boolean
+  certificate?: {
+    subject: string
+    issuer: string
+    not_after: string | null
+    days_until_expiry: number | null
+    san_count: number
+  }
+  protocol: string | null
+  cipher?: { name: string; bits: number }
+  deprecated_protocols?: Record<string, boolean>
+}
+
+export interface SecurityHeadersData {
+  headers_present: Record<string, string>
+  headers_missing: string[]
+}
+
+export interface EmailSecurityData {
+  spf?: { exists: boolean; strictness: string; record: string | null }
+  dmarc?: { exists: boolean; policy: string; reporting: boolean }
+  dkim?: { has_dkim: boolean; selectors_found: { selector: string }[] }
+  mx?: { mx_records: string[]; mx_count: number; email_providers: string[] }
+}
+
+export interface SupplyChainData {
+  external_scripts_count: number
+  tracker_count: number
+  unique_third_party_hosts: number
+  classifications?: {
+    trackers: { provider: string; host: string }[]
+    risky_dependencies: { host: string; risk_level: string; reason: string }[]
+  }
+}
+
+export interface DomainIntelData {
+  whois?: { registrar: string; creation_date: string; expiration_date: string }
+  domain_age_days: number | null
+  days_until_expiry: number | null
+  registrar_lock: boolean
+  dnssec_enabled: boolean
+}
+
 export interface PortfolioSummary {
   total_assessments: number
   average_resilience_score: number | null
@@ -73,4 +123,26 @@ export interface ProviderConcentration {
   provider: string
   count: number
   pct: number
+}
+
+export interface CopilotResponse {
+  query: string
+  tool_used: string
+  result: any
+  summary: string
+}
+
+export interface RiskInsight {
+  type: string
+  title: string
+  detail: string
+}
+
+export interface InsightsResponse {
+  assessment_id: string
+  domain: string
+  score: number
+  insights: RiskInsight[]
+  similar_companies: { domain: string; company_name: string; resilience_score: number; similarity_score: number }[]
+  portfolio_context: Record<string, any>
 }
