@@ -8,6 +8,7 @@ passlib[bcrypt]==1.7.4
 python-multipart==0.0.6
 pydantic[email]==2.5.3
 pydantic-settings==2.1.0
+email-validator==2.1.0
 httpx==0.26.0
 dnspython==2.4.2
 aiohttp==3.9.3

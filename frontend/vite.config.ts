@@ -11,9 +11,10 @@ export default defineConfig({
   },
   server: {
     port: 3000,
+    host: true, // listen on 0.0.0.0 so Docker can expose the port
     proxy: {
       '/api': {
-        target: 'http://localhost:8000',
+        target: process.env.VITE_API_URL || 'http://localhost:8000',
         changeOrigin: true,
       },
     },
